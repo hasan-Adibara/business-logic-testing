@@ -78,6 +78,52 @@ Defenders try to fix logic bugs with input validation, and it never works -- the
 And the specification gap, seen once and never forgotten: on an e-commerce engagement I reported a coupon race, and the client's honest reply was "we never specified single-use as an atomic property" -- the ticket was closed as working-as-designed and reopened as a product decision two months later. The exploit took forty minutes. The fix took a specification meeting. The writeup was a product conversation, not a patch request.
 
 Business logic bugs are specification bugs -- the system does exactly what someone asked it to do, and the attacker is simply the first person to read the spec as an attacker would.
+## The dialectic: the strongest defense, stated honestly
+
+The strongest business-logic defense I have tested against: server-side price computation from a product catalog keyed by ID (the client sends only identifiers and quantities), a state machine for the order lifecycle enforced in one place, idempotency keys on every money-moving mutation with exactly-once application, inventory reservations with TTLs instead of check-then-act, and anomaly review on refunds and discounts above thresholds. Stated that way, coupon stacking dies at the state machine, racing dies at idempotency, and price tampering dies at the catalog being the only source of truth.
+
+The bypass evolution, each rung real. Server-side pricing dies to the field the catalog does not own: shipping, tips, conversion, taxes -- client-computed fields that survive because nobody classified them as price. State machines die to the transition checked only in the UI: cancel and refund accepted in either order because the state check lives in the front end. Idempotency dies to the retry without the key: the integration partner who never implemented the header, so the dedup table never sees the duplicate. Reservations die to the TTL race: the reservation expires mid-checkout and the order commits on stale inventory. The defense holds on the paths it computes and validates; the attack surface is the set of fields and transitions outside that perimeter -- a set defined by no one.
+
+## End-to-end trace: one checkout, from cart to double-spend
+
+Follow one artifact: a checkout request that turns one coupon into two discounts.
+
+1. Context. The tester holds a one-time coupon, SAVE20. The first order applies it and completes. Transition: promotion becomes a consumed state.
+2. Clone. The tester captures the exact checkout request -- POST /v3/orders, coupon field, cart, payment token. Transition: transaction becomes a replayable template.
+3. Race. The tester fires twelve concurrent replays in one HTTP/2 connection with different idempotency-key values.
+4. Backend. Each request reads coupon state (all reads land before any write commits), validates the cart, applies the discount.
+5. Commit.
+6. Settle. The tester cancels eleven orders for full refund -- refunds are the part defenders forget to price into the finding.
+
+The audit lesson: the entire exploit is step 4's assumption, and no payload trick is involved anywhere. Who reviewed that assumption? Nobody -- and that is why scanner output is worthless in this class and the report must show the arithmetic of loss, not the request syntax.
+
+## Actor tiers: the same checkout, three opponents
+
+Script kiddie: applies the coupon twice through the UI in two browser tabs and finds the endpoint rejects one; then runs a public racing script with fifty threads, tripping rate limits and fraud rules on the payment gateway.
+
+Organized intrusion set: probes the logic with legitimate-looking orders across weeks, learns the state machine's real transitions from observed behavior, and extracts value in the noise band: many small discounts and refunds under the review threshold. Nothing is anomalous per transaction; the pattern exists only across hundreds, in the cohort analysis nobody scheduled.
+
+Advanced actor: does not touch checkout at all. They exploit the accounting boundary -- the reconciliation gap between the payment processor's settlement file and the order store, or a currency conversion applied twice on a refund path. The transactions are individually valid and the ledgers disagree; the loss appears as shrinkage. Detecting it requires comparing two systems of record, which no WAF or fraud rule does.
+
+## Detection engineering artifact: SPL for the impossible order cadence
+
+The racing exploit has one inescapable signature: the same account committing money-moving mutations closer together than a human checkout takes. In Splunk:
+
+```spl
+index=ecommerce sourcetype=order_api event=order_created
+| sort 0 account_id, _time
+| streamstats current=f window=1 last(_time) as prev_time by account_id
+| eval gap=_time - prev_time
+| where gap < 3 AND promotion_applied="true"
+| stats count as racing_orders, values(order_id) as orders by account_id
+| where racing_orders >= 2
+```
+
+False-positive budget: legitimate rapid reordering exists -- gift buyers, restockers, double-clicks. In a mid-size store I measured about ten accounts per month completing two discounted orders within three seconds, each with distinct carts on review. Gate the alert to promotions above a value threshold and the noise drops to one or two. The honest limit: this catches concurrency abuse, not threshold-split refunds -- that surface needs the cohort view.
+
+## What I would hunt next
+
+Three surfaces this topic implies. The refund path as a first-class target: I would hunt every state transition out of "paid" -- cancel, return, chargeback -- and diff their authorization requirements, because refunds are where the money actually leaves.
 
 ---
 
