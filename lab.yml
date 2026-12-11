@@ -1,0 +1,30 @@
+# business-logic-testing lab -- checkout logic vulnerable by design
+# Goal: a <30 min local lab where the race window and price-trust bugs of the
+# README reproduce against a real HTTP service, not just in-process code.
+# Recipe: docker compose up -d, wait ~10s for pip install, then run the probes.
+#
+# The app (mount ./business-logic-testing-lab-app/app.py) exposes:
+#   POST /checkout  {"items":[{"sku","qty","price",...}], "coupon":"SAVE20"}
+#     -> trusts client price/qty, non-atomic single-use coupon (100ms window)
+#   POST /checkout-safe  same body + "idem_key" -> serialized redemption
+#   GET  /orders -> order ledger
+#
+# Probe from the host (each curl in its own shell, or fire concurrently):
+#   curl -s localhost:8010/checkout -d '{"items":[{"sku":"SKU4812","qty":1,"price":0.01}]}'
+#   # -> total 0.01 : server trusts the client price (FINDING)
+#   for i in 1 2 3 4 5 6; do curl -s localhost:8010/checkout \
+#     -d '{"items":[{"sku":"SKU0007","qty":1,"price":9.99}],"coupon":"SAVE20"}' & done; wait
+#   # -> several responses show total < 9.99 : coupon applied more than once
+#   #    (the check-then-act gap), while /checkout-safe applies it exactly once.
+
+services:
+  store:
+    image: python:3.11-slim
+    working_dir: /app
+    command: sh -c "pip install --quiet flask && python app.py"
+    volumes:
+      - ./business-logic-testing-lab-app:/app
+    ports:
+      - "8010:8010"
+    environment:
+      RACE_WINDOW_MS: "100"   # widen/narrow the check-then-act window
