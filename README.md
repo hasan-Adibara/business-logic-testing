@@ -19,7 +19,7 @@ curl -s https://target/api/cart -H "Content-Type: application/json" \
 
 The server's *response* to each modification is the documentation of what it trusts. The patterns that pay: negative quantities on line items that refund against a real purchase (`{"qty": -1}` returning a cart total below zero), decimal precision abuse where a price field accepts `0.0000001`, currency-code substitution where the server converts but the client chooses which currency a nominal price applies in, and mass assignment on the order object itself (`"price": 1` alongside the `sku`, where the server applies whatever it receives). Every field the server accepts from the client at the checkout line is a field an attacker will eventually set, and every feature built on that model inherits the bug.
 
-## The operator decision path
+## The judgment calls
 
 The first fork is which flow to test first. The tempting option is checkout, because that is where the money visibly is. Wrong turn, and the reason is coverage: checkout is the most-tested, most-monitored flow in the product, while the adjacent flows -- refunds, loyalty adjustments, support-issued credits, subscription proration -- carry the same money with a fraction of the review. The right move is ranking flows by "money per validation layer": refund and credit flows almost always rank above checkout, and my refund-family hit rate across engagements is several times the checkout rate. The second fork comes when a manipulation lands -- the server accepted `price: 1`. The tempting option is to complete the purchase at the manipulated price on production, because the completed order is the proof. Wrong turn on live systems, twice: a completed purchase at a wrong price is a real ledger entry the client's finance team must reverse, and on some estates it triggers fraud review against your test identity before the report even lands. The right move is stopping at the last reversible point: the order preview or pending-payment state that shows the server computed the wrong total is complete evidence, and the completed transaction is for the client's own test environment.
 
@@ -48,7 +48,7 @@ Every multi-step flow has an intended order, and the server that enforces the UI
 
 Business logic findings live or die on demonstrated impact, because "a user could theoretically get a discount" is triaged into the ground every time. The proof standard I hold: show the money in the system the client gave you -- a completed order at a manipulated price in a designated test account, a gift card redeemed twice with both transaction IDs, a refund larger than the original purchase with the ledger entries. Record the exact request sequence, not a description of it, so the fix can be verified by replay. Compute the loss model honestly: a race that works one time in thirty attempts on a $50 coupon is a different finding than the same race on an unlimited-value voucher. Do the multiplication the way an attacker would: if the race succeeds one time in thirty and each success nets $50, the expected value per attempt is $1.67 -- trivial per attempt, but the attempt costs nothing and is rate-unlimited, so the expected loss scales with the attacker's patience, not with your detection.
 
-## Opsec and cost accounting
+## Noise pricing
 
 Logic testing's noise profile is inverted from injection classes: the requests are indistinguishable from legitimate user behavior, and the artifacts are all in the ledgers. The cost ledger by technique: rejected mutations are nearly free; accepted ones leave state that must be cleaned or disclosed; race waves read as load anomalies; and workflow shortcuts can strand state that requires manual intervention to clear. The loudest single step is the successful state-changing demonstration on production -- the ledger entry is permanent and often feeds reconciliation that flags it the same day. My standing rules: dedicated test accounts the client knows about, every induced state change logged with transaction IDs for the report's cleanup section, races timed into agreed low-traffic windows. The arithmetic that keeps the class honest: an attacker needs one success, unobserved; a defender needs every transaction correct, forever.
 
@@ -79,11 +79,11 @@ And the specification gap, seen once and never forgotten: I reported a coupon ra
 
 Business logic bugs are specification bugs -- the system does exactly what someone asked it to do, and the attacker is simply the first person to read the spec as an attacker would.
 
-## The dialectic: the strongest defense, stated honestly
+## The honest counterargument: the strongest defense, stated honestly
 
 The strongest business-logic defense I have tested against: server-side price computation from a product catalog keyed by ID (the client sends only identifiers and quantities), a state machine for the order lifecycle enforced in one place, idempotency keys on every money-moving mutation with exactly-once application, inventory reservations with TTLs instead of check-then-act, and anomaly review on refunds and discounts above thresholds. Stated that way, coupon stacking dies at the state machine, racing dies at idempotency, and price tampering dies at the catalog being the only source of truth. The bypass evolution, each rung real. Server-side pricing dies to the field the catalog does not own: shipping, tips, conversion, taxes -- client-computed fields nobody classified as price. State machines die to the transition checked only in the UI. Idempotency dies to the retry without the key: the integration partner who never implemented the header. Reservations die to the TTL race: the reservation expires mid-checkout and the order commits on stale inventory. The reachable surface is the set of fields and transitions outside the perimeter the defense computes and validates -- a set defined by no one.
 
-## End-to-end trace of one checkout, from cart to double-spend
+## One run, start to finish of one checkout, from cart to double-spend
 
 Follow one artifact: a checkout request that turns one coupon into two discounts.
 
