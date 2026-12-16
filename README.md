@@ -151,13 +151,13 @@ Expected output: the negative and tampered prices land because the server applie
 
 **Hasan Adibara** -- Pentest Team Lead (MTN Irancell), Red Team Operations, Web & Network Penetration Testing. PTES / OWASP / MITRE ATT&CK.
 
-## The senior layer
+## Past the basics
 
-### Where it breaks at scale
+### At fleet size
 Logic bugs do not scale down from checklists — they scale *up* from domain modeling. The senior method: model the money/permission state machine first (every status, every transition, every actor), then attack the transitions the UI never exercises. Coupon-stacking, negative-quantity, and decimal-overflow findings all come from the same discipline: the developer implemented the happy path of a transition; nobody specified what happens on the unhappy inputs.
 
-### The advanced variant
+### The harder version
 Own the concurrency class: race conditions on single-use resources (coupon redemption, OTP validation, faucet claims) proven with the HTTP/2 single-packet attack or last-byte-sync racing — not with two curl requests and hope. The advanced proof is a *financial* demonstration: double-redemption with real value movement on a test account, framed in the client's currency. This is also where your telco billing background converts directly into findings others cannot reach.
 
-### The hand-off
+### Where this connects
 The two-account proof discipline is shared with `api-security-testing-lab`; racing technique detail pairs with `http-request-smuggling-notes` (single-packet infrastructure); the negative-value pricing class recurs in fintech-adjacent API work.
